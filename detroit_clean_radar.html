@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Detroit Clean Radar Loop</title>
+  <style>
+    html, body, #map { height: 100%; width: 100%; margin: 0; background: #0b0f14; }
+    /* Hide scrollbars just in case */
+    ::-webkit-scrollbar { display: none; }
+    /* Optional tiny watermark */
+    .brand { position: absolute; right: 8px; bottom: 6px; font: 12px/1.2 ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial; color: #9aa4ae; opacity: .75; z-index: 5000;}
+  </style>
+  <!-- Leaflet -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
+</head>
+<body>
+  <div id="map"></div>
+  <div class="brand">Radar: RainViewer • Basemap: CARTO</div>
+  <script>
+    // ---- Config ----
+    const CENTER = [42.4900, -82.9000]; // Saint Clair Shores, MI
+    const ZOOM = 7;                      // Adjust as you like (6–9)
+    const FRAME_DELAY_MS = 600;          // Speed of the animation
+    const HOLD_LAST_MS = 1500;           // Hold on the most recent frame
+    const REFRESH_MINUTES = 10;          // How often to refresh the frames list
+    const OPACITY = 0.9;                 // Radar overlay opacity
+    
+    // Dark basemap (vector look via raster tiles; light on labels, fast to load)
+    const BASE_URL = "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png";
+    const BASE_ATTR = '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> contributors &copy; <a href="https://carto.com/">CARTO</a>';
+    
+    // RainViewer API
+    const RV_API = "https://tilecache.rainviewer.com/api/maps.json";
+    const RV_TILE = (time) => `https://tilecache.rainviewer.com/v2/radar/${time}/512/{z}/{x}/{y}/2/1_1.png`;
+    // 512px tiles, 2 == color scheme, 1_1 == smoothing options
+    
+    let map = L.map('map', {
+      zoomControl: false,
+      attributionControl: false,
+      dragging: false,       // Great for kiosk/DAKboard
+      scrollWheelZoom: false,
+      doubleClickZoom: false,
+      boxZoom: false,
+      keyboard: false,
+      tap: false
+    }).setView(CENTER, ZOOM);
+    
+    L.tileLayer(BASE_URL, { attribution: BASE_ATTR, maxZoom: 18 }).addTo(map);
+    
+    // Attribution kept off-screen for a clean look; uncomment to show:
+    // L.control.attribution({position:'bottomleft'}).addTo(map);
+    
+    // Animation state
+    let frames = [];
+    let frameIndex = 0;
+    let radarLayer = null;
+    let animating = false;
+    let refreshTimer = null;
+    let animTimer = null;
+    
+    async function loadFrames() {
+      try {
+        const res = await fetch(RV_API, { cache: "no-store" });
+        const data = await res.json();
+        // Use the last ~12 frames for a ~1 hr loop (RainViewer publishes ~5-min steps)
+        frames = data.slice(-12);
+        frameIndex = 0;
+      } catch (e) {
+        console.error("Failed to load RainViewer frames", e);
+      }
+    }
+    
+    function showFrame(idx) {
+      if (!frames.length) return;
+      const ts = frames[idx];
+      const url = RV_TILE(ts);
+      // Replace previous layer
+      if (radarLayer) { map.removeLayer(radarLayer); }
+      radarLayer = L.tileLayer(url, {
+        tileSize: 512,
+        opacity: OPACITY,
+        zIndex: 1000,
+        attribution: ''
+      }).addTo(map);
+    }
+    
+    function stepAnimation() {
+      if (!frames.length) return;
+      // Display current frame
+      showFrame(frameIndex);
+      // Advance
+      let delay = FRAME_DELAY_MS;
+      if (frameIndex === frames.length - 1) delay = HOLD_LAST_MS; // hold the newest frame
+      frameIndex = (frameIndex + 1) % frames.length;
+      animTimer = setTimeout(stepAnimation, delay);
+    }
+    
+    async function start() {
+      await loadFrames();
+      clearTimeout(animTimer);
+      animating = true;
+      stepAnimation();
+      // Periodically reload frames list so the loop always rolls forward
+      refreshTimer = setInterval(async () => {
+        const currentNewest = frames.length ? frames[frames.length - 1] : null;
+        await loadFrames();
+        const newest = frames.length ? frames[frames.length - 1] : null;
+        // if newest changed, restart at beginning for a fresh past->present sequence
+        if (newest && newest !== currentNewest) {
+          clearTimeout(animTimer);
+          frameIndex = 0;
+          stepAnimation();
+        }
+      }, REFRESH_MINUTES * 60 * 1000);
+    }
+    
+    start();
+  </script>
+</body>
+</html>
